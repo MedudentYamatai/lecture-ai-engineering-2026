@@ -315,6 +315,14 @@ Green の変更：index.py の maxTokens を 16 にする（わざと小さく�
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：済 / 後で行う（予定の時期：　　）
-- `terraform destroy` の最後の行：
-- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
+- 片付けの状況：済（2026-12-07）
+- `terraform destroy` の最後の行：`Apply complete! Resources: 0 added, 0 changed, 37 destroyed.`
+  - 先に `terraform plan -destroy` で対象を確かめた（`Plan: 0 to add, 0 to change, 37 to destroy.`）。36 件に、発展2 で加えた `aws_lambda_alias.live` を足した数。
+  - 確かめた plan を保存して適用した（`terraform plan -destroy -out=...` → `terraform apply <plan>`）ので、最後の行は `Destroy complete!` ではなく `Apply complete! ... 37 destroyed.` になった。適用後の `terraform state list` は 0 件。
+- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：`バケット simplechat-tfstate-<ACCOUNT_ID>-us-east-1 を削除しました。` 相当（下の事情で、スクリプトと同じ処理を手で実行した）
+  - 手元の Mac で `delete-state-bucket.sh` を実行すると、`aws: [ERROR]: Unknown options` で止まった。`bash -x` で調べると、macOS 標準の bash 3.2 では `"$( ... --query "{Objects: ...}" ... )"` の中の波かっこが展開され、`--query` の値が 3 つの引数に割れていた（Codespaces の bash 5 では起きないと思われる）。
+  - スクリプトと同じ順に、手で実行した：`list-object-versions` → `delete-objects`（Versions 47 件、DeleteMarkers 31 件）→ `delete-bucket` → `backend.hcl` の削除。`head-bucket` でバケットがないことを確かめた。
+- 発展1 のシークレット：`aws secretsmanager delete-secret --secret-id simplechat/gemini-api-key --force-delete-without-recovery` で削除した。
+- 残っていないことの確認（AWS CLI、us-east-1）：
+  - `simplechat` で始まる S3 バケット・Lambda 関数・CloudWatch Logs のロググループ・IAM ロールは、いずれも 0。
+  - CloudFront のディストリビューション、API Gateway の REST API、Cognito のユーザープール、Secrets Manager のシークレット（削除予定のものを含む）も、いずれも 0。
