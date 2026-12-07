@@ -206,13 +206,46 @@ REPORT Duration: 3207.09 ms	Billed Duration: 3537 ms	Memory Size: 128 MB	Max Mem
 
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
 
-- 2-1 判断の基準（Green を出す前に決めたもの）：
-- 2-1 Green の変更：
+- 2-1 判断の基準（Green を出す前に決めたもの）：エイリアス `live` を 30 回呼び（`Hello`）、`--log-type Tail` で 1 回ずつのログを見て判断する。
+  1. Green のエラーが 0 件（`statusCode` が 200、ログに `Error:` がない）
+  2. Green の応答時間（コールドスタートの回を除いた `Duration` の中央値）が、Blue の 2 倍以下
+  3. 回答が途中で切れていない（`stopReason` が `end_turn`）、かつ挨拶に挨拶で返している
+  4. Green が 3 件未満なら、30 回の呼び出しを追加してから判断する。1〜3 のどれかを満たさなければ切り戻す
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変えた（1 か所だけ。バージョン 2 になった）
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
+  - エイリアス化：`Plan: 3 to add, 3 to change, 2 to destroy.`（`aws_lambda_alias.live` の作成、`aws_api_gateway_deployment.chatbot`・`aws_lambda_permission.api_gateway` の置き換え、`aws_api_gateway_integration.chat_post`・`aws_api_gateway_stage.prod`・`aws_lambda_function.chat` の更新）。最初のバージョンは `1`。
+  - カナリア：`Plan: 0 to add, 2 to change, 0 to destroy.`（`aws_lambda_function.chat` の `MODEL_ID` が `lite -> micro`・`version = "1" -> (known after apply)`、`aws_lambda_alias.live` に `+ routing_config`）。適用後のエイリアスは `FunctionVersion: 1`、`AdditionalVersionWeights: {"2": 0.1}`。
+  - 切り替え：`Plan: 0 to add, 1 to change, 0 to destroy.`（`function_version = "1" -> "2"`、`routing_config` の `"2" = 0.1` が `-> null`）
+  - 切り戻し：`Plan: 0 to add, 1 to change, 0 to destroy.`（`function_version = "2" -> "1"`）
 - 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
+  - 1 回目の 30 回は、**全部バージョン 1（Green は 0 回）**だった。基準 4 により 30 回を 2 セット追加し、合計 90 回で判断した。
+
+    | | 回数 | エラー | `Using model:` | Duration（ウォーム） | コールドスタート | `stopReason` | 出力トークン（中央値） |
+    |---|---|---|---|---|---|---|---|
+    | v1（Blue） | 83 | 0 | `us.amazon.nova-lite-v1:0` | 中央値 535 ms（平均 565） | 0 回 | `end_turn` 83 件 | 52 |
+    | v2（Green） | 7（7.8%） | 0 | `us.amazon.nova-micro-v1:0` | 中央値 387 ms（平均 391） | 1 回（2520 ms、除いて比較） | `end_turn` 7 件 | 40 |
+
+  - ログストリーム名の `[1]`・`[2]` で、バージョンごとの行を分けて見られた（例：`2026/12/07/[2]c4d0... Using model: us.amazon.nova-micro-v1:0`）。
+  - 回答はどちらも `Hello! How can I assist you today? ...` で、挨拶への返答として問題なかった。Micro のほうが少し短い。
+- 2-1 切り替えたか、切り戻したか、その理由：**切り替えた。** 基準 1〜4 をすべて満たした（エラー 0、387 ms は Blue の 2 倍以下でむしろ速い、全件 `end_turn`、Green 7 件 ≧ 3 件）。切り替え後の 30 回は、全部 `ExecutedVersion: 2` だった（エラー 0、中央値 394 ms）。そのあと、手順 6 のとおり切り戻した。
+  - ただし、`Hello` だけの基準では、実装で見た「Micro は数字の細部を言い切る」という品質の差は見えない。本番なら、事実を問う質問もカナリアに混ぜるべきだと思う。
+- 2-1 切り戻しにかかった時間：`stable_version = "1"` に書き換えてから、`terraform plan -out` 14.1 秒 ＋ `terraform apply` 8.8 秒 ＝ **約 23 秒**。直後の 10 回は全部 `ExecutedVersion: 1`（`nova-lite`）に戻った。バージョン 1 は消えずに残っているので、関数の作り直しはなく、エイリアスの指す先を変えるだけで済んだ。`terraform.tfvars` の `model_id` は `nova-micro` のままでも、利用者に届くのはバージョン 1 に固定された設定（`nova-lite`）だった。
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+  - `aws lambda update-alias --function-name simplechat-chat --name live --function-version 2` は **約 1 秒** で終わった（Terraform の約 23 秒より速い）。そのあとの `terraform plan` は次のとおり。
+
+```text
+  # aws_lambda_alias.live will be updated in-place
+  ~ resource "aws_lambda_alias" "live" {
+      ~ function_version = "2" -> "1"
+        id               = "arn:aws:lambda:us-east-1:<ACCOUNT_ID>:function:simplechat-chat:live"
+        name             = "live"
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+  - **コード（`stable_version = "1"`）にそろえた**（apply 後に `FunctionVersion` は `1`、`terraform plan` は `No changes.`）。今回の CLI の操作は、意図した状態（バージョン 1 に切り戻した状態）からのずれなので、コードを正とした。
+  - 考察：本当の緊急時に CLI で切り戻した場合は逆で、実物のほうが正しい。すぐに `terraform.tfvars` の `stable_version` を実物に合わせて書き換え、plan が `No changes.` になるのを確かめる必要がある。そうしないと、次に誰かが別の目的で apply したとき、黙って問題のあるバージョンに戻してしまう。CLI は「速さ」、Terraform は「記録・レビュー・再現性」が強みで、緊急時は CLI で止血し、すぐにコードへ反映する、が実際的だと思う。
 - 2-2 使った AI と、指示（貼り付け）：
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：

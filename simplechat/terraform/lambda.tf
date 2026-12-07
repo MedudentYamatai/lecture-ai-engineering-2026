@@ -81,6 +81,9 @@ resource "aws_lambda_function" "chat" {
   filename         = data.archive_file.chat_lambda.output_path
   source_code_hash = data.archive_file.chat_lambda.output_base64sha256
 
+  # 発展2：変更のたびに新しいバージョンを作る（エイリアス live から指す）
+  publish = true
+
   environment {
     variables = {
       MODEL_ID                = var.model_id
