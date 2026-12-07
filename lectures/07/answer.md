@@ -4,23 +4,76 @@
 
 <!-- アカウント ID・メールアドレス・トークン・パスワード・画面の URL は書かないでください。`aws sts get-caller-identity` の `Arn` にはメールアドレスが含まれるので貼りません。plan は、problem.md の STEP 3 の手順 5 のコマンド（`terraform show -no-color day7.tfplan | sed ...`）の結果から貼ります。終わらなかった STEP は、空欄のままでかまいません。 -->
 
-- STEP 3 の plan の最後の行：
+- STEP 3 の plan の最後の行：`Plan: 36 to add, 0 to change, 0 to destroy.`
 - STEP 3 の plan のうち、`aws_lambda_function.chat` のブロック（`# aws_lambda_function.chat will be created` の行から、対応する `}` まで）：
 
 ```text
+  # aws_lambda_function.chat will be created
+  + resource "aws_lambda_function" "chat" {
+      + architectures                  = (known after apply)
+      + arn                            = (known after apply)
+      + code_sha256                    = (known after apply)
+      + filename                       = "./.build/chat_lambda.zip"
+      + function_name                  = "simplechat-chat"
+      + handler                        = "index.lambda_handler"
+      + id                             = (known after apply)
+      + invoke_arn                     = (known after apply)
+      + last_modified                  = (known after apply)
+      + memory_size                    = 128
+      + package_type                   = "Zip"
+      + publish                        = false
+      + qualified_arn                  = (known after apply)
+      + qualified_invoke_arn           = (known after apply)
+      + region                         = "us-east-1"
+      + reserved_concurrent_executions = -1
+      + response_streaming_invoke_arn  = (known after apply)
+      + role                           = (known after apply)
+      + runtime                        = "python3.14"
+      + signing_job_arn                = (known after apply)
+      + signing_profile_version_arn    = (known after apply)
+      + skip_destroy                   = false
+      + source_code_hash               = "brxEawySDbKyPxuBaYHMWxOTTst568fAsfmeVyulcu0="
+      + source_code_size               = (known after apply)
+      + tags_all                       = {
+          + "Environment" = "Dev"
+          + "ManagedBy"   = "Terraform"
+          + "Project"     = "simplechat"
+        }
+      + timeout                        = 30
+      + version                        = (known after apply)
 
+      + environment {
+          + variables = {
+              + "MODEL_ID"                = "us.amazon.nova-lite-v1:0"
+              + "SHARED_BEDROCK_ROLE_ARN" = "arn:aws:iam::<ACCOUNT_ID>:role/simplechat-shared-bedrock"
+            }
+        }
+
+      + ephemeral_storage (known after apply)
+
+      + logging_config (known after apply)
+
+      + tracing_config (known after apply)
+    }
 ```
 
-- STEP 4 の apply の最後の行：
-- STEP 4 の `cloudfront_distribution_id`：
-- STEP 5 のログイン前の API の結果（`curl` の 1 行目）：
+- STEP 4 の apply の最後の行：`Apply complete! Resources: 36 added, 0 changed, 0 destroyed.`
+- STEP 4 の `cloudfront_distribution_id`：`EEXRQKG4GHL1G`
+- STEP 5 のログイン前の API の結果（`curl` の 1 行目）：`HTTP/2 401 `（本文は `{"message":"Unauthorized"}`）
 - STEP 5 の Lambda のログ（STEP 5 の手順 7 のコマンドで表示された行）：
 
 ```text
-
+2026-12-07T05:54:10.651000+00:00 2026/12/07/[$LATEST]e5987dd0aa514c97a86d1119a3f5978f Using model: us.amazon.nova-lite-v1:0
+2026-12-07T05:54:11.826000+00:00 2026/12/07/[$LATEST]e5987dd0aa514c97a86d1119a3f5978f Bedrock response: {"output": {"message": {"content": [{"text": "富士山は日本の最高峰であり、その標高は約3,776メートルです。この高さは測定方法や時期によって若干の違いがある場合もありますが、一般的にはこの数値が用いられています。富士山は日本を象徴する自然の景観の一つであり、多くの観光客が訪れる人気のスポットです。"}], "role": "assistant"}}, "stopReason": "end_turn", "usage": {"inputTokens": 7, "outputTokens": 80, "totalTokens": 87, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 0}}
+2026-12-07T05:54:11.831000+00:00 2026/12/07/[$LATEST]e5987dd0aa514c97a86d1119a3f5978f REPORT RequestId: 37490ed1-a901-4674-be74-dd1995cb8602	Duration: 3045.14 ms	Billed Duration: 3427 ms	Memory Size: 128 MB	Max Memory Used: 90 MB	Init Duration: 380.88 ms
 ```
 
 - 気づき・疑問：
+  - 環境：Codespaces ではなく手元の Mac（Terraform 1.17.3 を Homebrew で導入、AWS CLI 2.34）で行った。`~/.aws/config` には別の組織の SSO プロファイルもあるため、講義用は `lecture-practical-ai-engineering` に分け、`AWS_PROFILE` で明示した。`allowed_account_ids` を設定したので、プロファイルを取り違えても Terraform がエラーで止まる。
+  - STEP 1 の `converse` は自分のアカウントの Bedrock で成功し、ログにも `Switching to the shared Bedrock role` は出なかった（共有の Bedrock は使っていない）。
+  - plan で、Lambda の Bedrock 権限が `bedrock:InvokeModel`・`bedrock:InvokeModelWithResponseStream` で `Resource = "*"` になっていた。モデルの ARN に絞れば、もっと狭くできると思う。共有ロールへの `sts:AssumeRole` は、ロール 1 つに絞られていた。
+  - 401 は API Gateway の Cognito オーソライザーが返しているので、Lambda のログには何も出ない。Lambda まで届かないため、未認証のリクエストに Lambda や Bedrock の料金はかからない。
+  - 初回の呼び出しは `Init Duration: 380.88 ms`（コールドスタート）が加わり、`Duration` は約 3.0 秒だった。`Max Memory Used: 90 MB` は 128 MB の上限に近いので、処理が重くなればメモリ不足の心配がある。
 
 ## 宿題
 
