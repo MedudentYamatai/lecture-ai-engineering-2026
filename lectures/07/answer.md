@@ -128,10 +128,40 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた（この 1 か所だけ）。Micro はテキスト専用の小さいモデルで、単価は入力 $0.000035／1K・出力 $0.00014／1K（Lite の約 58%）。短い質問に答えるだけのチャットなら、品質を大きく落とさずに推論の費用を約 4 割減らせるかを確かめたかった。
+- plan の差分（最後の行と、変わるリソース）：`Plan: 0 to add, 1 to change, 0 to destroy.` 変わるのは `aws_lambda_function.chat`（update in-place）の環境変数だけだった。出力の `model_id` も変わる。
+
+```text
+  # aws_lambda_function.chat will be updated in-place
+  ~ resource "aws_lambda_function" "chat" {
+        # (32 unchanged attributes hidden)
+      ~ environment {
+          ~ variables = {
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+                # (1 unchanged element hidden)
+            }
+        }
+        # (3 unchanged blocks hidden)
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+
+Changes to Outputs:
+  ~ model_id                   = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+```
+
+- 変更の前後の結果（同じ質問での違い）：「富士山の高さは？」を、`aws lambda invoke`（`--log-type Tail`）で Lambda に直接送って比べた（Lite 2 回、Micro 3 回）。
+
+  | | Nova Lite（変更前） | Nova Micro（変更後） |
+  |---|---|---|
+  | 回答 | 「約3,776メートル」。測定方法で違いがあると添える | 3 回とも「約3,776.24メートル（12,389.2フィート）」と小数まで言い切る |
+  | 入力／出力トークン | 8／85、8／87 | 8／112、8／82、8／96 |
+  | Duration（ウォーム） | 633 ms、862 ms | 585 ms、737 ms |
+  | 1 回の推論の費用 | 約 $0.0000209 | 約 $0.0000137（出力 96 の場合） |
+
+  - 変更直後の 1 回目は `Init Duration: 318.91 ms` が付き、`Duration: 2779 ms` だった。環境変数を変えると実行環境が作り直されるので、コールドスタートが起きる。
+  - Micro は少し速く、安い。ただ、出力のトークン数がばらつき、「3,776.24 m」のように細かい数字をもっともらしく言い切る。国土地理院の現在の値は 3,776.12 m なので、事実の細部は Micro のほうが怪しい。費用を下げる代わりに、回答の正確さの確認が必要になる。
+- 戻し方と、戻した結果：`terraform.tfvars` は Git に入っていないので `git restore` では戻らない。`model_id` を手で `us.amazon.nova-lite-v1:0` に書き直し、`terraform plan -out=day7.tfplan`（`MODEL_ID` が `micro -> lite` に変わるだけの `Plan: 0 to add, 1 to change, 0 to destroy.`）を確かめてから、apply した（`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`）。再度の質問で `Using model: us.amazon.nova-lite-v1:0` を確認した。続けて `terraform plan` が `No changes.` になること、`git status` で `simplechat/` に変更がないことも確認した。
 
 ### 発展1 の記録
 
