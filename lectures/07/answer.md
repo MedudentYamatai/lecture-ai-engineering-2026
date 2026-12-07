@@ -167,12 +167,40 @@ Changes to Outputs:
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：A（外部の LLM API）の Gemini API、`gemini-3.5-flash-lite`（`terraform.tfvars` の `model_id`。環境変数 `MODEL_ID` で Lambda に渡した）
 - API の仕様（認証・リクエストとレスポンスの形）：
+  - 呼び出し先：`POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`
+  - 認証：ヘッダー `x-goog-api-key`（Bedrock は Lambda の実行ロールの IAM で認証していたので、キーの管理が新しく必要になる）
+  - リクエスト：`{"contents": [{"role": "user" | "model", "parts": [{"text": ...}]}], "generationConfig": {"maxOutputTokens": 512, "temperature": 0.7, "topP": 0.9}}`
+  - レスポンス：回答は `candidates[0].content.parts[].text`、終わり方は `candidates[0].finishReason`（`STOP`）、トークン数は `usageMetadata`（`promptTokenCount`・`candidatesTokenCount`）。最初の `curl` では、`parts` に本文のほかに `thoughtSignature`（思考の署名）が付いて返ってきた。
+  - 実装（`index.py`）：`MODEL_ID` が `gemini` で始まるときだけ `invoke_gemini()` を呼ぶ分岐を足した。Bedrock の経路はそのまま残した。HTTP は標準ライブラリの `urllib.request` で送り、`timeout=25` にした（API Gateway の 29 秒より先に止めるため）。`parts` のうち `thought: true` でないものの `text` をつなげて回答にした。ログには `finishReason`・`usageMetadata`・`modelVersion` だけを出し、`thoughtSignature` は出さない。会話の履歴の `assistant` は、Gemini に送るときだけ `model` に変えた。
 - API キーの渡し方：
-- 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - キーは自分で AWS CLI を実行して、Secrets Manager に保存した（`aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string "$GEMINI_API_KEY"`）。Terraform を通さないので、キーは state にも plan にも出ない。このコマンドは、AI ツール（Claude Code）が実行しようとしたところ、ツールの安全確認で止められた。秘密の値を外部に送る操作なので、自分で実行した。
+  - `lambda.tf` に、`data "aws_secretsmanager_secret"`（名前から ARN だけを読む）、このシークレットだけを対象にした `secretsmanager:GetSecretValue` の `aws_iam_role_policy.chat_lambda_gemini_secret`、環境変数 `GEMINI_SECRET_ARN` を足した。
+  - Lambda はグローバル変数にキーを入れておき、コールドスタートのときだけ読む。
+  - plan：`Plan: 1 to add, 1 to change, 0 to destroy.`（ポリシーの追加と、`aws_lambda_function.chat` の `source_code_hash`・`GEMINI_SECRET_ARN` の追加・`MODEL_ID` の変更）→ `Apply complete! Resources: 1 added, 1 changed, 0 destroyed.`
+- 観測した失敗と、その原因・修正の根拠：Lambda の版は、最初のデプロイで正しく動いた。仕様がずれたときにどこで失敗するかを、`curl` でわざと間違えて確かめた。
+
+  | わざと変えたところ | 結果 | 分かったこと |
+  |---|---|---|
+  | 入力：Bedrock の形（`messages`・`content`）のまま送る | 400 `Invalid JSON payload received. Unknown name "messages"` | 入力の形は、フィールド名から作り直す必要がある |
+  | 接続：`model` に Bedrock のモデル ID（`us.amazon.nova-lite-v1:0`）を入れる | 404 `NOT_FOUND ... is not supported for generateContent` | `MODEL_ID` を変え忘れると 404 になる |
+  | 認証：API キーを間違える | **400** `INVALID_ARGUMENT` `API key not valid` | 問題集の表では 401／403 だが、Gemini はキーの誤りを 400 で返した。ステータスコードだけで原因を決めず、本文を読む必要がある。そのため `index.py` では、HTTPError の本文の先頭 500 文字をログに出すようにした |
+  | 役割：履歴の `role` を `assistant` のまま送る | 200（受け付けられた）。最後の発言が `assistant` だと `Requests ending with a model turn are not supported` | 今のバージョンは `assistant` を `model` として扱うらしい。ただし仕様書は `user`・`model` なので、変換は残した |
+
+  - 429（レート制限）は、少ない回数では起きなかった。
+- 動作の結果（Lambda のログなど）：「富士山の高さは？」を Lambda に直接送った（`aws lambda invoke`）。
+
+```text
+Using model: gemini-3.5-flash-lite
+Gemini response: {"finishReason": "STOP", "usageMetadata": {"promptTokenCount": 6, "candidatesTokenCount": 35, "totalTokenCount": 41, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 6}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite"}
+REPORT Duration: 3207.09 ms	Billed Duration: 3537 ms	Memory Size: 128 MB	Max Memory Used: 92 MB	Init Duration: 329.74 ms
+```
+
+  - 回答：「富士山の高さは、**3,776メートル**（正確には3,775.63m）です。日本で一番高い山です。」 Nova より短く、Markdown の太字を使う。
+  - 履歴付き（`user`→`assistant`→「では2番目に高い山は？」）でも、前の話を踏まえて北岳と答えた。返る `conversationHistory` の役割は `user`・`assistant` のままだった。ただ、回答の中で「3,932メートル……ではなく、3,193メートル」と自分で言い直していたほか、間ノ岳を北岳と同じ 3,193 m と書いていた（実際は 3,190 m）。数字の細部はモデルを変えても怪しい。
+  - コールドスタートの回では、Secrets Manager の読み出しと外部への HTTPS 接続が加わり、約 3.2 秒かかった。
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf` で戻し、`terraform.tfvars` の `model_id` を手で `us.amazon.nova-lite-v1:0` に書き直した。plan は `Plan: 0 to add, 1 to change, 1 to destroy.`（`aws_iam_role_policy.chat_lambda_gemini_secret` の削除、`GEMINI_SECRET_ARN` の削除、`MODEL_ID` を戻す）→ `Apply complete! Resources: 0 added, 1 changed, 1 destroyed.` → `Using model: us.amazon.nova-lite-v1:0` で回答が返り、`terraform plan` は `No changes.` になった。シークレット `simplechat/gemini-api-key` は、片付けのときに削除する。
 
 ### 発展2 の記録
 
