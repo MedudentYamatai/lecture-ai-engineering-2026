@@ -82,6 +82,45 @@
 - どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
 - やったこと：
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+  - **動作**：2026-12-07 05:54:10（UTC）に、画面から「富士山の高さは？」を送信した。`Using model: us.amazon.nova-lite-v1:0`、`usage` は `inputTokens: 7`・`outputTokens: 80`、`stopReason: end_turn`。`REPORT` は `Duration: 3045.14 ms`・`Init Duration: 380.88 ms`（コールドスタート）・`Max Memory Used: 90 MB`。共有の Bedrock への切り替え（`Switching ...`）は起きず、自分のアカウントの Bedrock で動いた。
+  - **公開範囲**：
+    - 画面の URL（CloudFront）は誰でも開ける。ただし、届くのはログイン画面だけ。S3 のバケットは一般公開を禁止しており、CloudFront（OAC）経由でしか読めない。
+    - API（API Gateway の `/chat`）は、Cognito のトークンがないと 401 になる（`curl` で確認）。この 401 は API Gateway が返すので、Lambda も Bedrock も動かず、料金もかからない。
+    - サインアップは画面にも API にもなく、`allowed_emails` に書いたアドレス（自分の 1 件）だけが、Terraform で作ったユーザーとしてログインできる。
+    - ログインしないと、質問の送信（Lambda・Bedrock の呼び出し）が一切できない。
+  - **構成**（`terraform state list` の 36 リソースの対応）：
+
+    | 役割 | 対応するリソース |
+    |---|---|
+    | 画面の配信（CDN） | `aws_cloudfront_distribution.website`、`aws_cloudfront_origin_access_control.website` |
+    | 画面ファイルの保存 | `aws_s3_bucket.website`（＋`_policy`・`_public_access_block`・`_cors_configuration`）、`aws_s3_object.index_html`・`config_js`・`frontend["assets/..."]`（2 個） |
+    | 利用者の認証 | `aws_cognito_user_pool.chatbot`、`aws_cognito_user_pool_client.chatbot`、`aws_cognito_user.allowed[0]`、`aws_api_gateway_authorizer.cognito` |
+    | API の入口 | `aws_api_gateway_rest_api.chatbot`、`_resource.chat`、`_method.chat_post`、`_integration.chat_post`、CORS 用の `_method`/`_integration`/`_method_response`/`_integration_response.options[...]`（各 2）、`_gateway_response.cors[...]`（2）、`_deployment.chatbot`、`_stage.prod` |
+    | アプリの処理 | `aws_lambda_function.chat`、`aws_lambda_permission.api_gateway`、`aws_iam_role.chat_lambda` |
+    | 回答の生成（Bedrock を呼ぶ権限） | `aws_iam_role_policy.chat_lambda_bedrock` |
+    | ログ | `aws_cloudwatch_log_group.chat_lambda`、`aws_iam_role_policy_attachment.chat_lambda_basic` |
+
+    Bedrock そのものはリソースとして作られない。Lambda の環境変数 `MODEL_ID` と IAM の権限だけで使えている。
+  - **月額試算**（us-east-1。単価は 2026-12-07 に AWS Pricing API（`aws pricing get-products`）で取得。無料利用枠を引く前の金額）
+    - 前提：利用者 100 人 × 1 日 10 回 × 20 日 = **20,000 回／月**。画面を開くのは 100 人 × 20 日 = 2,000 回。
+    - Nova Lite の単価：入力 $0.00006／1K tokens、出力 $0.00024／1K tokens
+    - 推論（ログの実測：入力 7・出力 80 のまま）：20,000 ×（7 × 0.00006 ＋ 80 × 0.00024）／1000 = **$0.39**
+    - 推論（会話を続けて、履歴が入力に積み上がる想定：平均で入力 300・出力 100）：20,000 ×（300 × 0.00006 ＋ 100 × 0.00024）／1000 = **$0.84**
+    - そのほか（推論は $0.84 の想定で合計）：
+
+      | サービス | 前提 | 月額 |
+      |---|---|---|
+      | Bedrock（Nova Lite） | 上の想定 | $0.84 |
+      | Cognito（Essentials） | 100 MAU × $0.015 | $1.50 |
+      | API Gateway（REST） | 20,000 回 ×（POST ＋ CORS の OPTIONS）× $3.50／100 万 | $0.14 |
+      | Lambda | リクエスト $0.20／100 万、128 MB × 平均 2 秒 × $0.0000166667／GB 秒 | $0.09 |
+      | CloudFront | 2,000 回 × 約 0.25 MB（gzip 後）× 日本向け約 $0.114／GB ＋ HTTPS リクエスト | $0.07 |
+      | CloudWatch Logs | 1 回あたり約 1.5 KB × $0.50／GB | $0.01 |
+      | S3 | 保存約 1 MB、CloudFront からの GET 8,000 回 | $0.003 |
+      | **合計** | | **約 $2.65／月（約 400 円）** |
+
+    - 無料利用枠を使えば、Cognito Essentials（10,000 MAU まで）、Lambda（月 100 万リクエスト・40 万 GB 秒）、CloudWatch Logs（5 GB）は 0 円になる。API Gateway の無料枠（月 100 万回）は、アカウント作成から 12 か月間だけ。CloudFront の単価は、Pricing API の絞り込みで取れなかったので公開の料金表の値を使った（要確認）。
+    - 無料枠を引く前だと、いちばん高いのは推論ではなく **Cognito の MAU 課金** だった。Nova Lite は安いので、利用者の数で決まる費用のほうが大きい。逆に、会話の履歴を全部送り続ける作りのため、長い会話が増えると推論の費用はターン数に対して二乗に近い伸び方をする。
 - AI ツールを使った箇所と、自分で確かめた範囲：
 - 気づき・疑問：
 
