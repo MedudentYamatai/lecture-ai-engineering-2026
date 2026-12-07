@@ -79,8 +79,13 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
+- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2（すべて）
 - やったこと：
+  - 基礎：演習のデプロイを確かめ、動作・公開範囲・構成をまとめた。AWS Pricing API で単価を取り、月額を試算した。
+  - 実装：`model_id` を Nova Micro に変えて、plan の差分（`MODEL_ID` だけ）を読み、再デプロイして前後を比べた。そのあと元に戻した。
+  - 発展1：Lambda の LLM の接続先を Gemini API（`gemini-3.5-flash-lite`）に変えた。API キーは Secrets Manager で渡した。仕様がずれたときの失敗を `curl` で確かめ、元に戻した。
+  - 発展2：エイリアス `live` を経由する構成にした。2-1 では自分でカナリア（10%）→ 切り替え → 切り戻し → CLI での切り戻しとドリフトの確認をした。2-2 では、同じ流れを AI（Claude Code）に行わせ、3 か所で報告を読んで承認した。
+  - 片付け：`terraform destroy`、state 用のバケットとシークレットの削除をした（下の「片付け」欄）。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-07 05:54:10（UTC）に、画面から「富士山の高さは？」を送信した。`Using model: us.amazon.nova-lite-v1:0`、`usage` は `inputTokens: 7`・`outputTokens: 80`、`stopReason: end_turn`。`REPORT` は `Duration: 3045.14 ms`・`Init Duration: 380.88 ms`（コールドスタート）・`Max Memory Used: 90 MB`。共有の Bedrock への切り替え（`Switching ...`）は起きず、自分のアカウントの Bedrock で動いた。
   - **公開範囲**：
@@ -122,7 +127,25 @@
     - 無料利用枠を使えば、Cognito Essentials（10,000 MAU まで）、Lambda（月 100 万リクエスト・40 万 GB 秒）、CloudWatch Logs（5 GB）は 0 円になる。API Gateway の無料枠（月 100 万回）は、アカウント作成から 12 か月間だけ。CloudFront の単価は、Pricing API の絞り込みで取れなかったので公開の料金表の値を使った（要確認）。
     - 無料枠を引く前だと、いちばん高いのは推論ではなく **Cognito の MAU 課金** だった。Nova Lite は安いので、利用者の数で決まる費用のほうが大きい。逆に、会話の履歴を全部送り続ける作りのため、長い会話が増えると推論の費用はターン数に対して二乗に近い伸び方をする。
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - AI ツール（Claude Code）を使った箇所：
+    - upstream の取り込みと `lec07` ブランチの作成
+    - Terraform の導入、`~/.aws/config` への SSO の設定
+    - terraform のコマンドの実行、ログの集計
+    - Pricing API での単価の取得と、月額の計算
+    - 発展1・発展2 のコードの変更
+    - `answer.md` の下書き
+  - 自分で行った・確かめた範囲：
+    - AWS アクセスポータルへの初回ログインと、CLI のログインの許可
+    - 画面でのログイン（仮パスワードの変更）と、質問への回答の確認
+    - Gemini の API キーを Secrets Manager に保存するコマンドの実行
+    - `apply` を始めるかの判断
+    - 発展2-2 の 3 か所の承認（①・③ は plan の要約を読んで承認、② は切り戻しを判断）
+  - plan の件数・変わるリソース・削除の有無は、AI の報告と問題集の想定の件数を照らし合わせた。月額試算の前提（利用者数や会話の長さ）は AI の仮定で、Bedrock の単価は Pricing API の出力から取った。
 - 気づき・疑問：
+  - Terraform では、plan の件数（例：`36 to add`、`3 to add, 3 to change, 2 to destroy`）を問題集の想定と比べるだけで、想定外の変更にすぐ気づける。特に `must be replaced` の行は、何が置き換わるか（今回は API Gateway のデプロイと許可だけ）を毎回確かめる価値がある。
+  - `terraform.tfvars` は Git に入らないので、`git restore` では戻らない。実装・発展1 の戻し忘れは、ここで起きやすいと感じた。2-2 の前にも、tfvars が 2-1 の Green（`nova-micro`）のまま残っていて、準備として戻す必要があった。
+  - Lambda のバージョンに設定が固定されるので、tfvars の値と、実際に利用者に届く設定が食い違うことがある（2-1 の切り戻しのあと）。「コードが正」と言うには、plan が `No changes.` であることまで見る必要がある。
+  - 疑問：本番で CLI による緊急の切り戻しが起きたとき、tfvars へ反映するのを誰がいつ行うかを、チームの手順としてどう保証するのか（drift を定期的に検出する CI など？）。
 
 ### 実装 の記録
 
@@ -246,11 +269,46 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
   - **コード（`stable_version = "1"`）にそろえた**（apply 後に `FunctionVersion` は `1`、`terraform plan` は `No changes.`）。今回の CLI の操作は、意図した状態（バージョン 1 に切り戻した状態）からのずれなので、コードを正とした。
   - 考察：本当の緊急時に CLI で切り戻した場合は逆で、実物のほうが正しい。すぐに `terraform.tfvars` の `stable_version` を実物に合わせて書き換え、plan が `No changes.` になるのを確かめる必要がある。そうしないと、次に誰かが別の目的で apply したとき、黙って問題のあるバージョンに戻してしまう。CLI は「速さ」、Terraform は「記録・レビュー・再現性」が強みで、緊急時は CLI で止血し、すぐにコードへ反映する、が実際的だと思う。
-- 2-2 使った AI と、指示（貼り付け）：
+- 2-2 使った AI と、指示（貼り付け）：Claude Code（Opus 5.5）。それまで auto モードで動かしていたので、2-2 の前に通常のモード（コマンドを実行するたびに確認が出る）に切り替えた。指示は問題集の例をもとにした。準備の 1 行は AI の提案で足した。tfvars に 2-1 の Green（`nova-micro`）が残っていて、そのままだと Green が 2 か所の変更になるため。
+
+```text
+simplechat の Lambda を、エイリアス live の重み付けで Blue/Green に切り替える作業を手伝ってください。
+作業するディレクトリは simplechat/terraform です。手順は lectures/07/problem.md の「2-1」と同じです。
+（エイリアス化は済んでいて、今の live はバージョン 1 を指しています）
+
+準備：terraform.tfvars の model_id を "us.amazon.nova-lite-v1:0" に戻してから、Green の変更をしてください。
+Green の変更：index.py の maxTokens を 16 にする（わざと小さくして、回答が途中で切れる Green にする）
+判断の基準：エラーが 0 件、応答時間が Blue の 2 倍を超えない、回答が途中で切れない（ログの stopReason が max_tokens でない）。Green が 3 件未満なら呼び出しを追加する
+
+次のルールを必ず守ってください。
+- 次の 3 か所では作業を止めて報告し、私が「承認」と書くまで先に進まない
+  1. Green を出す terraform apply の前（plan の結果を報告する）
+  2. カナリアの確認のあと（バージョンごとの回数・エラー・応答時間を表にし、切り替えか切り戻しかを、理由とともに提案する）
+  3. 切り替え（または切り戻し）の terraform apply の前
+- terraform apply には、私が承認した plan のファイルだけを渡す。-auto-approve は使わない
+- terraform destroy、terraform state のコマンド、force-unlock、AWS の設定の変更はしない
+- 変更してよいファイルは terraform.tfvars と、Green の変更に必要なファイルだけ
+- アカウント ID・メールアドレス・トークンを報告に書かない
+- 分からないこと、想定と違うことがあれば、推測で進めずに止めて質問する
+```
+
 - 2-2 ① デプロイの報告と、自分の判断：
+  - AI の報告：実行先は `allowed_account_ids` と一致、ロールは `AWSReservedSSO_Student`（ID は書かれていない）。変更は tfvars（`model_id` を lite に戻す、`canary_weight = 0.1`）と `index.py` の `maxTokens 512 -> 16` の 1 行。plan（`green22.tfplan`）は `Plan: 0 to add, 2 to change, 0 to destroy.` で、`aws_lambda_function.chat`（`source_code_hash`・`MODEL_ID` が micro -> lite、新しいバージョン）と `aws_lambda_alias.live`（`+ routing_config`）が update in-place。削除・置き換えはない。
+  - 補足として、plan に `MODEL_ID` の変化が出るのは比較の相手が最新のバージョン 2（micro）だからで、Blue のバージョン 1 との違いは `maxTokens` だけ、という説明もあった。
+  - 自分の判断：件数が 2-1 のカナリアと同じで、削除・置き換えがないので **承認**。
 - 2-2 ② カナリアの状況の報告と、自分の判断：
+  - AI の報告：30 回で v1 が 26 回、v3（Green）が 4 回。エラーは両方 0。ウォーム時の中央値は v1 512 ms、v3 422 ms。`stopReason` は v1 が全件 `end_turn`、**v3 が 4 件すべて `max_tokens`**（出力 16 トークン）。v3 の回答は `"Hello! How can I assist you today? If you have any questions or need"` のように文の途中で切れていた。基準 3 を満たさないので「切り戻し」を提案した。
+  - 自分の判断：エラーがなく速くても、回答が途中で切れるのは利用者にとって良くないので、**切り戻し** に同意した。このとき「承認」の言葉は使わず「そうしよう」と書いた。AI は「plan を作るだけなら AWS は変わらないので、同意と受け取って plan まで作り、apply の前は『承認』を待つ」と断ってから進めた。
 - 2-2 ③ 切り替えの報告と、自分の判断：
+  - AI の報告：`canary_weight = 0` だけを変えた plan（`rollback22.tfplan`）は `Plan: 0 to add, 1 to change, 0 to destroy.` で、`aws_lambda_alias.live` の `routing_config`（`"3" = 0.1`）が `-> null` になるだけ。`function_version` は 1 のまま。
+  - 自分の判断：**承認**。適用後の報告は、`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`、30 回すべて v1・エラー 0・全件 `end_turn` だった。
 - 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：
+  - AI の誤りに近いもの：カナリアの最初の集計では、回答を先頭 60 文字で切って表示していたので、Green の回答が Blue と同じに見えていた。`stopReason` の集計と、ログの回答の全文を見て初めて、途中で切れていることが分かった。AI 自身がこれを報告に書いていたが、もし `stopReason` を基準に入れていなければ、AI も人も「エラー 0・速い → 切り替え」と判断していたかもしれない。基準を先に、具体的に決めておくことが大事だと分かった。
+  - ルールに反した動き：見つけられなかった。apply は 2 回とも承認した plan のファイル（`green22.tfplan`・`rollback22.tfplan`）を指定し、`-auto-approve`・destroy・state の操作はなかった。変更したファイルは tfvars と `index.py` だけ。報告にアカウント ID・メールアドレスは出なかった。
+  - 2-1 との違い：
+    - 自分で行った 2-1 では、コマンドや集計を一つずつ考える必要があった。2-2 では報告を読むだけなので速く、負担も小さかった。
+    - その分、報告に何が書かれていないかに気づけるかが判断の質を決める。例えば、回答の全文を見たか、実行先は正しいか。
+    - auto モードのままだと、AI のコマンドを 1 つも見ずに進んでしまうので、モードを切り替えることが必須だった。
 
 ## 片付け
 
