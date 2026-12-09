@@ -34,7 +34,15 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+# 第8回 宿題（実装）: 1 つの出典に書かれたページをまとめて取り出す。例: 「第2回・PDF p.51, p.52」「第2回・PDF p.51-53」
+# 2 つ目以降のページは「p.」付きか範囲（-）に限る。「p.52、3つ目は…」の「3」をページと読まないため
+CITATION_PAGES = re.compile(
+    r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*"
+    r"(p\.?\s*\d+(?:\s*(?:[-–〜~]\s*(?:p\.?\s*)?\d+|[,、，]\s*p\.?\s*\d+))*)"
+)
+PAGE_RANGE = re.compile(r"(\d+)(?:\s*[-–〜~]\s*(?:p\.?\s*)?(\d+))?")
+CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回",
+               "cited_pages_retrieved": "出典のページ"}
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -157,13 +165,25 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    # 第8回 宿題（実装）: 回答に書いた (回, ページ) が、すべて検索で取得したページか。資料にないページ番号の捏造を見つける
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        # 出典がない回答はここでは合格扱いにする（出典がないことは「出典」のルールで落ちるので、二重に数えない）
+        "cited_pages_retrieved": cited_pages(answer) <= retrieved,
     }
+
+
+def cited_pages(answer: str) -> set[tuple[int, int]]:
+    """回答の「第N回・PDF p.N」から (回, ページ) を取り出す。複数ページ・範囲も展開する。"""
+    pages = set()
+    for lecture, spec in CITATION_PAGES.findall(answer):
+        for start, end in PAGE_RANGE.findall(spec):
+            last = int(end) if end else int(start)
+            pages.update((int(lecture), p) for p in range(int(start), max(int(start), last) + 1))
+    return pages
 
 
 def run_case(agent, case: dict, model) -> dict:
